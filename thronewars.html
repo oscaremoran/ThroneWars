@@ -88,12 +88,12 @@
   .menucard .go{font-size:11px; letter-spacing:.18em; text-transform:uppercase; color:var(--gold)}
 
   /* ---------- campaign screen ---------- */
-  #campaign{position:absolute; inset:0; display:none; grid-template-columns:1fr 300px; z-index:18}
+  #campaign{position:absolute; inset:0; display:none; grid-template-columns:minmax(0,1fr) 300px; grid-template-rows:minmax(0,1fr); z-index:18}
   #ccv{display:block; width:100%; height:100%; cursor:pointer}
   #cside{border-left:1px solid #4a3823; background:linear-gradient(180deg,#1d160c,#120d07);
          display:flex; flex-direction:column; overflow:hidden}
   #cside .sec{padding:10px 12px; border-bottom:1px solid #2e2314}
-  #cinspect{flex:1; overflow:auto}
+  #cinspect{flex:1; min-height:0; overflow:auto}
   #clog{height:120px; overflow:auto; font-size:11.5px; line-height:1.55; color:#9d8a67; padding:8px 12px}
   #clog div{padding:1px 0; border-bottom:1px solid rgba(107,83,51,.16)}
   #clog .hot{color:var(--crimson-hi)} #clog .good{color:#9dbd7a} #clog .note{color:#c9b98a}
@@ -108,14 +108,14 @@
             border:1px solid #6b5333; color:#b8a67f; padding:1px 5px; margin:3px 3px 0 0; border-radius:2px}
 
   /* ---------- battle screen ---------- */
-  #game{position:absolute; inset:0; display:none; grid-template-columns:1fr 268px}
+  #game{position:absolute; inset:0; display:none; grid-template-columns:minmax(0,1fr) 268px; grid-template-rows:minmax(0,1fr)}
   canvas{display:block; width:100%; height:100%; cursor:pointer}
   #side{border-left:1px solid #4a3823; background:linear-gradient(180deg,#1d160c,#120d07); display:flex; flex-direction:column; overflow:hidden}
   #side .sec{padding:10px 12px; border-bottom:1px solid #2e2314}
   .lbl{font-size:10px; letter-spacing:.22em; text-transform:uppercase; color:#7d6b4c; margin-bottom:6px}
   #turnline{display:flex; justify-content:space-between; align-items:baseline}
   #turnline b{font-size:15px; letter-spacing:.14em}
-  #inspect{flex:1; overflow:auto}
+  #inspect{flex:1; min-height:0; overflow:auto}
   #inspect .nm{font-size:15px; letter-spacing:.08em; color:var(--parch-hi)}
   #inspect .ttl{font-size:10px; color:#8d7a56; letter-spacing:.14em; text-transform:uppercase; margin-top:2px}
   .stat{display:flex; justify-content:space-between; font-size:12px; padding:2px 0; color:#b8a67f}
@@ -196,6 +196,7 @@
 
   <div class="hint" id="setupHint"></div>
   <div style="margin-top:14px; display:flex; gap:10px">
+    <button class="btn" id="setupMenuBtn">Main Menu</button>
     <button class="btn" id="randomBtn">Random Battle</button>
     <button class="btn primary" id="startBtn">To Battle</button>
   </div>
@@ -481,6 +482,7 @@ const G = {
   side:'A', turn:1, phase:'setup',
   sel:null, mode:'move', reach:null, targets:null,
   hover:null, anim:[], over:false,
+  battleId:0,                      // bumped per battle so stale AI timers can tell they are stale
 };
 const setup = {
   A:{ fac:'chaos', list:{} },
@@ -661,7 +663,7 @@ function attackTargets(u){
   return out;
 }
 function spellTargets(u){
-  const d = def(u); if (!d.spell || u.cd>0) return [];
+  const d = def(u); if (!d.spell || u.cd>0 || u.acted) return [];
   const s = d.spell, out=[];
   if (s.kind === 'burst') return attackTargets(u).length ? [u] : [];
   for (const t of G.units){
@@ -812,6 +814,7 @@ function castSpell(caster, target){
   }
   caster.cd = s.cd;
   caster.acted = true; caster.moved = true;
+  checkVictory();
 }
 
 /* ────────────────────────────── TURN CYCLE ───────────────────────────── */
@@ -849,7 +852,7 @@ function startTurn(side){
   }
   clearSel();
   if (checkVictory()) return;
-  if (side === 'B'){ setTimeout(runAI, 320); }
+  if (side === 'B'){ const id = G.battleId; setTimeout(() => { if (id === G.battleId) runAI(); }, 320); }
   render(); syncUI();
 }
 function endTurn(){
@@ -858,6 +861,7 @@ function endTurn(){
   else { G.turn++; logLine(`— Turn ${G.turn} —`, 'note'); startTurn('A'); }
 }
 function checkVictory(){
+  if (G.over) return true;                        // already settled — never report twice
   const a = fighting('A').length, b = fighting('B').length;
   if (a && b) return false;
   G.over = true; G.phase='over';
@@ -882,7 +886,7 @@ function checkVictory(){
   }
   document.getElementById('over').style.display = 'flex';
   document.getElementById('againBtn').textContent =
-    C.over ? 'Main Menu' : (battleCfg && battleCfg.onEnd) ? 'Back to Campaign' : 'New Battle';
+    !(battleCfg && battleCfg.onEnd) ? 'New Battle' : C.over ? 'Main Menu' : 'Back to Campaign';
   render();
   return true;
 }
@@ -892,9 +896,10 @@ function runAI(){
   if (G.over) return;
   const mine = alive('B').slice().sort((a,b) => aiPriority(b) - aiPriority(a));
   let i = 0;
+  const id = G.battleId;
   const step = () => {
-    if (G.over) return;
-    if (i >= mine.length){ render(); setTimeout(()=>{ if(!G.over) endTurn(); }, 260); return; }
+    if (G.over || id !== G.battleId) return;
+    if (i >= mine.length){ render(); setTimeout(()=>{ if (!G.over && id === G.battleId) endTurn(); }, 260); return; }
     const u = mine[i++];
     if (!u.dead) aiAct(u);
     render(); syncUI();
@@ -1339,6 +1344,7 @@ const KEYS = [
 
 window.addEventListener('keydown', ev => {
   if (G.phase!=='battle' || G.over) return;
+  if (ev.ctrlKey || ev.metaKey || ev.altKey) return;      // leave browser shortcuts alone
   const k = ev.key.toLowerCase();
 
   // ── global keys, no selection needed ──
@@ -1347,15 +1353,15 @@ window.addEventListener('keydown', ev => {
     if (G.side==='A') endTurn();
     return;
   }
-  if (k==='tab'){ ev.preventDefault(); cycleUnit(); return; }
+  if (k==='tab'){ ev.preventDefault(); if (G.side==='A') cycleUnit(); return; }
   if (k==='escape'){ clearSel(); render(); syncUI(); return; }
+  if (G.side!=='A') return;                    // no orders during the enemy turn
   if (k>='1' && k<='9'){
     const list = alive('A');
     const u = list[Number(k)-1];
     if (u){ selectUnit(u); render(); syncUI(); }
     return;
   }
-  if (G.side!=='A') return;
 
   // ── unit keys ──
   if (!G.sel || G.sel.dead) return;
@@ -1390,6 +1396,7 @@ function setMode(m){
   syncUI(); render();
 }
 function holdUnit(u){
+  if (u.acted) return;
   u.morale = Math.min(u.maxMorale, u.morale + 14);
   u.moved = true; u.acted = true;
   logLine(`${uname(u)} holds and steadies.`);
@@ -1481,7 +1488,7 @@ function syncUI(){
     if (title) b.title = title;
     b.onclick = () => {
       if (mode==='hold') holdUnit(u);
-      else if (mode==='stakes' || mode==='palisade'){ buildFort(u, mode); clearSel(); render(); syncUI(); }
+      else if (FORTS[mode]){ buildFort(u, mode); clearSel(); render(); syncUI(); }
       else setMode(mode);
     };
     acts.appendChild(b);
@@ -1615,17 +1622,31 @@ function pickRandomFac(not){
 }
 
 /* ═══════════════════════════ START / RESET ══════════════════════════ */
+document.getElementById('setupMenuBtn').onclick = () => toMenu();
 document.getElementById('startBtn').onclick = () => startBattle();
 /* Where a finished (or abandoned) battle sends you back to. */
 function afterBattle(){
   const fromCampaign = !!(battleCfg && battleCfg.onEnd);
   battleCfg = null;
+  G.battleId++;
   G.phase = 'setup';
-  if (fromCampaign && !C.over){ openCampaign(); cRender(); cSync(); }
-  else if (fromCampaign){ toMenu(); }
+  if (C.on && C.over){ toMenu(); }                // the campaign itself is decided
+  else if (fromCampaign){
+    refreshHost(); openCampaign();
+    const resume = C.resume; C.resume = null;
+    if (resume) resume();                         // an AI turn was waiting on this battle
+  }
   else toSetup();
 }
-document.getElementById('quitBtn').onclick = afterBattle;
+/* Walking away from a campaign battle forfeits it: the whole host is lost. */
+function quitBattle(){
+  if (G.over || !(battleCfg && battleCfg.onEnd)){ afterBattle(); return; }
+  if (!window.confirm('Abandon the field? This counts as a defeat and your host will be lost.')) return;
+  for (const u of alive('A')){ u.dead = true; u.men = 0; }
+  clearSel();
+  checkVictory(); syncUI();
+}
+document.getElementById('quitBtn').onclick = quitBattle;
 document.getElementById('againBtn').onclick = afterBattle;
 document.getElementById('endTurnBtn').onclick = () => {
   if (G.phase==='battle' && G.side==='A' && !G.over) endTurn();
@@ -1643,6 +1664,7 @@ function startBattle(cfg){
 
   buildMap();
   deployArmies(cfg.aList, cfg.bList, cfg.aFac, cfg.bFac);
+  G.battleId++;
   G.turn = 1; G.over = false; G.phase = 'battle';
   document.getElementById('log').innerHTML = '';
   hideScreens();
@@ -1666,7 +1688,10 @@ function toSetup(){
   document.getElementById('setup').style.display = 'flex';
   renderSetup();
 }
-window.addEventListener('resize', () => { if (G.phase==='battle') fitCanvas(); });
+window.addEventListener('resize', () => {
+  if (G.phase !== 'setup') fitCanvas();
+  else if (C.on) cFit();
+});
 
 /* ═══════════════════════════════════════════════════════════════════════
    CAMPAIGN LAYER
@@ -1711,6 +1736,8 @@ const C = {
   prov:new Map(), armies:[], nextArmy:1,
   gold:{}, sel:null, selArmy:null, reach:null,
   hover:null, mouse:null, over:false, W:7, H:7,
+  gen:0,                           // bumped per campaign session so stale AI timers die
+  resume:null,                     // rest of an AI turn, parked while the player fights
 };
 const ckey = (q,r) => q+','+r;
 const provAt = (q,r) => C.prov.get(ckey(q,r));
@@ -1733,6 +1760,7 @@ function cPixToHex(x,y){
 
 /* ────────────────────────────── map building ────────────────────────── */
 function buildCampaign(playerFac){
+  C.gen++; C.resume = null;
   C.prov.clear(); C.armies = []; C.nextArmy = 1;
   C.turn = 1; C.over = false; C.on = true;
   C.playerFac = playerFac; C.fac = playerFac;
@@ -1831,7 +1859,15 @@ function campaignReach(a){
     }
   }
   seen.delete(ckey(a.q,a.r));
+  // you may pass through a friendly host, but only join it if the stack fits
+  for (const o of armiesOf(a.fac))
+    if (o !== a && o.units.length + a.units.length > MAX_STACK) seen.delete(ckey(o.q,o.r));
   return seen;
+}
+/** Re-derive the selected host's reach after anything that may have changed it. */
+function refreshHost(){
+  if (C.selArmy && !C.selArmy.units.length) C.selArmy = null;
+  C.reach = C.selArmy && C.selArmy.mp > 0 ? campaignReach(C.selArmy) : null;
 }
 
 /* ───────────────────────── garrisons & settlements ──────────────────── */
@@ -1917,6 +1953,11 @@ function moveArmy(a, q, r, cost){
   if (garrison.length){ resolveEncounter(a, { fac:p.owner, units:garrison, garrison:true, q, r }, p); return; }
 
   a.q = q; a.r = r;
+  if (foe && foe !== a){                          // a friendly host: merge into one stack
+    a.units.push(...foe.units); foe.units = [];
+    a.mp = Math.min(a.mp, foe.mp);
+    C.armies = C.armies.filter(x => x.units.length);
+  }
   if (p.owner !== a.fac) capture(p, a.fac);
 }
 function capture(p, fac){
@@ -1941,7 +1982,7 @@ function autoResolve(att, dfn, p){
   const winner = attWins ? att : dfn;
   for (const u of winner.units){
     const d = UNITS[u.type];
-    u.men = Math.max(d.solo ? 12 : 2, Math.round(u.men * (1-loss)));
+    u.men = Math.min(u.men, Math.max(d.solo ? 12 : 2, Math.round(u.men * (1-loss))));
   }
   if (attWins){
     if (!dfn.garrison) dfn.units = [];
@@ -2009,8 +2050,12 @@ function campaignStartTurn(fac){
     clogLine(`Treasury ${C.gold[fac]}g (${net>=0?'+':''}${net}g).`);
   }
   if (checkCampaignVictory()) return;
-  if (fac !== C.playerFac) setTimeout(() => campaignAI(fac), 260);
+  if (fac !== C.playerFac) queueCampaignAI(fac);
   cRender(); cSync();
+}
+function queueCampaignAI(fac){
+  const gen = C.gen;
+  setTimeout(() => { if (gen === C.gen) campaignAI(fac); }, 260);
 }
 function campaignEndTurn(){
   if (C.over) return;
@@ -2024,14 +2069,15 @@ function campaignEndTurn(){
 }
 function checkCampaignVictory(){
   const live = liveFacs();
-  if (live.length > 1) return false;
+  const playerLives = live.includes(C.playerFac);
+  if (live.length > 1 && playerLives) return false;
   C.over = true;
-  const win = live[0];
+  const win = playerLives || live.length === 1 ? live[0] : null;
   const t = document.getElementById('overTitle'), p = document.getElementById('overText');
   t.textContent = (win === C.playerFac) ? 'THE THRONE IS YOURS' : 'YOUR THRONE HAS FALLEN';
   p.innerHTML = win
     ? `The ${FACTIONS[win].name} rule every province after ${C.turn} years.`
-    : 'Nothing remains.';
+    : `The ${FACTIONS[C.playerFac].name} are no more after ${C.turn} years. Others will fight over the ruins.`;
   document.getElementById('againBtn').textContent = 'Main Menu';
   document.getElementById('over').style.display = 'flex';
   return true;
@@ -2050,9 +2096,15 @@ function campaignAI(fac){
       if (!doRecruit(p, opts[0], fac)) break;
     }
   }
-  // march
-  for (const a of armiesOf(fac).slice()){
+  campaignMarch(fac, armiesOf(fac));
+}
+/** March each host in turn. If one attacks the player, the rest wait for that battle. */
+function campaignMarch(fac, queue){
+  const gen = C.gen;
+  while (queue.length){
     if (C.over) return;
+    const a = queue.shift();
+    if (!a.units.length) continue;
     // build up the homeland if it can
     if (!canFound(a) && C.gold[fac] > 500 && Math.random()<0.5){ doFound(a); continue; }
     if (!canUpgrade(a) && C.gold[fac] > 900 && Math.random()<0.4){ doUpgrade(a); continue; }
@@ -2076,10 +2128,14 @@ function campaignAI(fac){
       if (score > bestScore){ bestScore=score; best={q,r}; bestCost=cost; }
     }
     if (best && bestScore > 0) moveArmy(a, best.q, best.r, bestCost);
+    if (battleCfg){
+      C.resume = () => { if (gen === C.gen) campaignMarch(fac, queue); };
+      return;
+    }
   }
   C.armies = C.armies.filter(a => a.units.length);
   cRender(); cSync();
-  setTimeout(() => { if (!C.over) campaignEndTurn(); }, 240);
+  setTimeout(() => { if (!C.over && gen === C.gen) campaignEndTurn(); }, 240);
 }
 
 /* ═════════════════════════ CAMPAIGN RENDERING ═══════════════════════ */
@@ -2224,13 +2280,27 @@ function cTooltip(){
 }
 /* shared tooltip painter for both maps */
 function drawPanel(cx, canvas, dpr, mouse, L){
-  const PAD=9, LH=15;
+  const PAD=9, LH=15, MAXW=300;
+  const fontFor = l => (l.s==='head'?'600 13px ':'12px ')+'"Iowan Old Style",Palatino,Georgia,serif';
+  // wrap anything wider than the panel
+  L = L.flatMap(l => {
+    cx.font = fontFor(l);
+    if (l.s==='rule' || cx.measureText(l.t).width <= MAXW-PAD*2) return [l];
+    const rows = []; let cur = '';
+    for (const word of l.t.split(' ')){
+      const next = cur ? cur+' '+word : word;
+      if (cur && cx.measureText(next).width > MAXW-PAD*2){ rows.push({...l, t:cur}); cur = word; }
+      else cur = next;
+    }
+    rows.push({...l, t:cur});
+    return rows;
+  });
   let w=0;
   for (const l of L){
-    cx.font = (l.s==='head'?'600 13px ':'12px ')+'"Iowan Old Style",Palatino,Georgia,serif';
+    cx.font = fontFor(l);
     w = Math.max(w, cx.measureText(l.t).width);
   }
-  w = Math.min(Math.max(w+PAD*2,160),300);
+  w = Math.min(Math.max(w+PAD*2,160),MAXW);
   const h = L.reduce((s,l)=>s+(l.s==='rule'?8:LH),0)+PAD*2;
   const vw = canvas.width/dpr, vh = canvas.height/dpr;
   let x = mouse.x+18, y = mouse.y+18;
@@ -2253,7 +2323,7 @@ function drawPanel(cx, canvas, dpr, mouse, L){
       cx.beginPath(); cx.moveTo(x+PAD,ty+3.5); cx.lineTo(x+w-PAD,ty+3.5); cx.stroke();
       ty+=8; continue;
     }
-    cx.font=(l.s==='head'?'600 13px ':'12px ')+'"Iowan Old Style",Palatino,Georgia,serif';
+    cx.font=fontFor(l);
     cx.fillStyle = l.c ? l.c : l.s==='head'?'#ece1c6' : l.s==='good'?'#9dbd7a'
                  : l.s==='bad'?'#c4442f' : l.s==='dim'?'#7d6b4c' : '#b8a67f';
     cx.fillText(l.t, x+PAD, ty);
@@ -2271,6 +2341,7 @@ function clogLine(text, cls=''){
   el.appendChild(d); el.scrollTop = el.scrollHeight;
 }
 function cSync(){
+  document.getElementById('cEndTurn').disabled = (C.fac !== C.playerFac || C.over);
   const F = FACTIONS[C.playerFac];
   document.getElementById('ctop').innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:baseline">
@@ -2362,7 +2433,6 @@ function cSync(){
     }
   }
   ins.innerHTML = html;
-  document.getElementById('cEndTurn').disabled = (C.fac !== C.playerFac || C.over);
 }
 
 /* ═════════════════════════ CAMPAIGN INPUT ══════════════════════════ */
@@ -2388,8 +2458,7 @@ ccv.addEventListener('click', ev => {
     const army = C.selArmy;
     moveArmy(army, h.q, h.r, cost);
     C.armies = C.armies.filter(x => x.units.length);
-    if (!army.units.length){ C.selArmy = null; C.reach = null; }
-    else C.reach = army.mp > 0 ? campaignReach(army) : null;
+    refreshHost();
     C.sel = {q:h.q, r:h.r};
     cRender(); cSync(); return;
   }
@@ -2404,13 +2473,13 @@ document.getElementById('cside').addEventListener('click', ev => {
   const rec = ev.target.closest('button[data-recruit]');
   if (rec){
     doRecruit(provAt(+rec.dataset.pq, +rec.dataset.pr), rec.dataset.recruit, C.playerFac);
-    cRender(); cSync(); return;
+    refreshHost(); cRender(); cSync(); return;
   }
   const act = ev.target.closest('button[data-act]');
   if (act && C.selArmy){
     if (act.dataset.act === 'found') doFound(C.selArmy);
     else doUpgrade(C.selArmy);
-    cRender(); cSync();
+    refreshHost(); cRender(); cSync();
   }
 });
 document.getElementById('cEndTurn').onclick = () => {
@@ -2427,6 +2496,7 @@ document.getElementById('cSave').onclick = () => {
 };
 window.addEventListener('keydown', ev => {
   if (!C.on || document.getElementById('campaign').style.display === 'none') return;
+  if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
   const k = ev.key.toLowerCase();
   if (k===' ' || k==='enter'){ ev.preventDefault(); document.getElementById('cEndTurn').onclick(); }
   if (k==='escape'){ C.selArmy=null; C.sel=null; C.reach=null; cRender(); cSync(); }
@@ -2445,7 +2515,9 @@ function loadCode(code){
   let d;
   try { d = JSON.parse(decodeURIComponent(escape(atob(code.trim())))); }
   catch(e){ return 'That code could not be read.'; }
-  if (!d || d.v !== 1) return 'That is not a ThroneWars save code.';
+  if (!d || d.v !== 1 || !Array.isArray(d.prov) || !Array.isArray(d.armies)
+      || !d.gold || !FACTIONS[d.player] || !FACTIONS[d.fac]) return 'That is not a ThroneWars save code.';
+  C.gen++; C.resume=null;
   C.prov.clear(); C.armies=[]; C.nextArmy=1;
   C.turn=d.turn; C.fac=d.fac; C.playerFac=d.player; C.gold=d.gold;
   C.W=d.W; C.H=d.H; C.over=false; C.on=true;
@@ -2461,7 +2533,7 @@ function loadCode(code){
 
 /* ═══════════════════════════ SCREEN FLOW ═══════════════════════════ */
 function toMenu(){
-  G.phase='setup'; C.on=false;
+  G.phase='setup'; C.on=false; C.gen++; C.resume=null;
   hideScreens();
   document.getElementById('over').style.display='none';
   document.getElementById('menu').style.display='flex';
@@ -2501,6 +2573,7 @@ document.getElementById('menu').addEventListener('click', ev => {
     document.getElementById('clog').innerHTML='';
     clogLine('Campaign restored.', 'note');
     openCampaign();
+    if (C.fac !== C.playerFac) queueCampaignAI(C.fac);   // saved mid enemy turn: let it finish
   }
 });
 
