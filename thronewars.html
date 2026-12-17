@@ -161,6 +161,12 @@
          The fastest way to learn the tactics.</p>
       <span class="go">Muster →</span>
     </div>
+    <div class="menucard panel" data-go="pvp">
+      <h3>1v1 Battle</h3>
+      <p>Two players, one computer. Each musters a host, then you take turns
+         commanding the same field.</p>
+      <span class="go">Challenge →</span>
+    </div>
     <div class="menucard panel" data-go="load">
       <h3>Load Campaign</h3>
       <p>Paste a save code to resume a campaign exactly where you left it.</p>
@@ -187,7 +193,7 @@
 <!-- ══════════════════ SETUP ══════════════════ -->
 <div id="setup">
   <h1>THRONEWARS</h1>
-  <div class="sub">Custom Battle</div>
+  <div class="sub" id="setupSub">Custom Battle</div>
 
   <div class="armies">
     <div class="army panel" id="armyA"></div>
@@ -482,13 +488,24 @@ const G = {
   side:'A', turn:1, phase:'setup',
   sel:null, mode:'move', reach:null, targets:null,
   hover:null, anim:[], over:false,
+  pvp:false, turnAt:0,             // two humans sharing the screen; when this turn began
   battleId:0,                      // bumped per battle so stale AI timers can tell they are stale
 };
 const setup = {
   A:{ fac:'chaos', list:{} },
   B:{ fac:'raven', list:{} },
-  budget:1800,
+  budget:1800, pvp:false,
 };
+/** Is a person (not the AI) giving orders right now? */
+const humanTurn = () => G.side==='A' || G.pvp;
+/** The side whose point of view the screen shows. */
+const viewSide = () => G.pvp ? G.side : 'A';
+/** Faction look for one side; in a mirror match side B wears green so the armies differ. */
+const livery = side => {
+  const F = FACTIONS[side==='A' ? (G.aFac || setup.A.fac) : (G.bFac || setup.B.fac)];
+  return side==='B' && G.aFac === G.bFac && G.aFac ? { ...F, color:'#6fae7a', dark:'#1f4a2c' } : F;
+};
+const playerName = side => side==='A' ? 'Player 1' : 'Player 2';
 
 /* ───────────────────────────── MAP BUILDING ──────────────────────────── */
 function buildMap(){
@@ -819,7 +836,7 @@ function castSpell(caster, target){
 
 /* ────────────────────────────── TURN CYCLE ───────────────────────────── */
 function startTurn(side){
-  G.side = side;
+  G.side = side; G.turnAt = performance.now();
   const lords = alive(side).filter(u => def(u).tags.includes('lord'));
   for (const u of alive(side)){
     u.moved = false; u.acted = false; u.movedDist = 0;
@@ -852,13 +869,20 @@ function startTurn(side){
   }
   clearSel();
   if (checkVictory()) return;
-  if (side === 'B'){ const id = G.battleId; setTimeout(() => { if (id === G.battleId) runAI(); }, 320); }
+  if (G.pvp) logLine(`${playerName(side)} to move.`, 'note');
+  if (!humanTurn()){ const id = G.battleId; setTimeout(() => { if (id === G.battleId) runAI(); }, 320); }
   render(); syncUI();
 }
 function endTurn(){
   if (G.over) return;
   if (G.side === 'A'){ startTurn('B'); }
   else { G.turn++; logLine(`— Turn ${G.turn} —`, 'note'); startTurn('A'); }
+}
+/** A person ends their turn. In 1v1, a double press must not skip the other player. */
+function playerEndTurn(){
+  if (G.phase!=='battle' || G.over || !humanTurn()) return;
+  if (G.pvp && performance.now() - G.turnAt < 600) return;
+  endTurn();
 }
 function checkVictory(){
   if (G.over) return true;                        // already settled — never report twice
@@ -871,7 +895,7 @@ function checkVictory(){
   else {
     const wf = FACTIONS[win==='A'?G.aFac:G.bFac];
     const lf = FACTIONS[win==='A'?G.bFac:G.aFac];
-    t.textContent = win==='A' ? 'VICTORY' : 'DEFEAT';
+    t.textContent = G.pvp ? `${playerName(win).toUpperCase()} WINS` : win==='A' ? 'VICTORY' : 'DEFEAT';
     const survivors = fighting(win);
     p.innerHTML = `The ${wf.name} hold the field after ${G.turn} turns.<br>` +
       `${survivors.length} ${survivors.length===1?'regiment stands':'regiments stand'}, ` +
@@ -1174,9 +1198,9 @@ function tooltipLines(){
 
   const u = unitAt(h.q, h.r);
   if (u){
-    const d = def(u), F = FACTIONS[u.fac];
+    const d = def(u), F = livery(u.side);
     L.push({ t:'', s:'rule' });
-    L.push({ t:(d.short||d.name) + (u.side==='A' ? '' : '  (enemy)'), s:'head', c:F.color });
+    L.push({ t:(d.short||d.name) + (G.pvp ? `  (${playerName(u.side)})` : u.side==='A' ? '' : '  (enemy)'), s:'head', c:F.color });
     if (d.solo){
       L.push({ t:'Single champion', s:'dim' });
       L.push({ t:`Health ${healthPct(u)}% (${woundWord(u)})  ·  Morale ${Math.round(u.morale)}`, s:'stat' });
@@ -1188,7 +1212,7 @@ function tooltipLines(){
 
   // ── can I build here? ──
   const sel = G.sel;
-  if (sel && !sel.dead && sel.side==='A' && sel.q===h.q && sel.r===h.r){
+  if (sel && !sel.dead && sel.side===G.side && sel.q===h.q && sel.r===h.r){
     L.push({ t:'', s:'rule' });
     if (cell.work) L.push({ t:`Under construction: ${FORTS[cell.work.fort].name} ${cell.work.done}/${FORTS[cell.work.fort].work}`, s:'dim' });
     for (const [fk,F] of Object.entries(FORTS)){
@@ -1212,9 +1236,9 @@ function drawTooltip(){
   if (L) drawPanel(ctx, cv, DPR, G.mouse, L);
 }
 function drawUnit(u){
-  const d = def(u), F = FACTIONS[u.fac], p = hexToPix(u);
+  const d = def(u), F = livery(u.side), p = hexToPix(u);
   const selected = G.sel && G.sel.id === u.id;
-  const spent = u.side==='A' && u.moved && u.acted;
+  const spent = u.side===viewSide() && u.moved && u.acted;
 
   ctx.save();
   ctx.globalAlpha = u.routed ? .55 : (spent ? .62 : 1);
@@ -1300,7 +1324,7 @@ cv.addEventListener('mousemove', ev => {
 });
 cv.addEventListener('mouseleave', () => { G.hover=null; G.mouse=null; render(); });
 cv.addEventListener('click', ev => {
-  if (G.over || G.side!=='A' || G.phase!=='battle') return;
+  if (G.over || !humanTurn() || G.phase!=='battle') return;
   const h = canvasHex(ev);
   if (!inMap(h)) return;
   const u = unitAt(h.q,h.r);
@@ -1320,7 +1344,7 @@ cv.addEventListener('click', ev => {
     refreshSel(); render(); syncUI(); return;
   }
   // select
-  if (u && u.side==='A'){ selectUnit(u); }
+  if (u && u.side===G.side){ selectUnit(u); }
   else clearSel();
   render(); syncUI();
 });
@@ -1350,14 +1374,14 @@ window.addEventListener('keydown', ev => {
   // ── global keys, no selection needed ──
   if (k===' ' || k==='enter'){
     ev.preventDefault();
-    if (G.side==='A') endTurn();
+    if (!ev.repeat) playerEndTurn();
     return;
   }
-  if (k==='tab'){ ev.preventDefault(); if (G.side==='A') cycleUnit(); return; }
+  if (k==='tab'){ ev.preventDefault(); if (humanTurn()) cycleUnit(); return; }
   if (k==='escape'){ clearSel(); render(); syncUI(); return; }
-  if (G.side!=='A') return;                    // no orders during the enemy turn
+  if (!humanTurn()) return;                    // no orders during the enemy turn
   if (k>='1' && k<='9'){
-    const list = alive('A');
+    const list = alive(G.side);
     const u = list[Number(k)-1];
     if (u){ selectUnit(u); render(); syncUI(); }
     return;
@@ -1403,7 +1427,7 @@ function holdUnit(u){
   clearSel(); render(); syncUI();
 }
 function cycleUnit(){
-  const list = alive('A').filter(u => !u.acted || !u.moved);
+  const list = alive(G.side).filter(u => !u.acted || !u.moved);
   if (!list.length) return;
   const i = G.sel ? list.findIndex(u=>u.id===G.sel.id) : -1;
   selectUnit(list[(i+1) % list.length]);
@@ -1421,11 +1445,11 @@ function logLine(text, cls=''){
 }
 function syncUI(){
   const tl = document.getElementById('turnline');
-  const fa = FACTIONS[G.aFac || setup.A.fac], fb = FACTIONS[G.bFac || setup.B.fac];
+  const fa = livery('A'), fb = livery('B');
   const mine = fighting('A'), theirs = fighting('B');
   tl.innerHTML =
     `<div><div class="lbl" style="margin:0">Turn ${G.turn}</div>
-      <b style="color:${G.side==='A'?fa.color:fb.color}">${G.side==='A'?'YOUR MOVE':'ENEMY'}</b></div>
+      <b style="color:${G.side==='A'?fa.color:fb.color}">${G.pvp ? playerName(G.side).toUpperCase() : G.side==='A'?'YOUR MOVE':'ENEMY'}</b></div>
      <div style="text-align:right; font-size:11px; color:#8d7a56">
        <span style="color:${fa.color}">${mine.length} rgt · ${mine.reduce((s,u)=>s+manCount(u),0)}</span><br>
        <span style="color:${fb.color}">${theirs.length} rgt · ${theirs.reduce((s,u)=>s+manCount(u),0)}</span></div>`;
@@ -1443,10 +1467,10 @@ function syncUI(){
         Click a banner or press <b style="color:#e8dcc0">1-9</b> to give orders.
         Hover any hex to read the ground.</div>
       <div style="font-size:11px;line-height:1.55">${rows}</div>`;
-    document.getElementById('endTurnBtn').disabled = (G.side!=='A' || G.over);
+    document.getElementById('endTurnBtn').disabled = (!humanTurn() || G.over);
     return;
   }
-  const d = def(u), F = FACTIONS[u.fac];
+  const d = def(u), F = livery(u.side);
   const mfrac = Math.max(0,u.morale/u.maxMorale);
   const hfrac = u.men/u.maxMen;
   const cell = tileAt(u.q,u.r), terr = TERRAIN[cell.t];
@@ -1501,7 +1525,7 @@ function syncUI(){
     const why = buildCheck(u, fk);
     mk(F.name, F.key, fk, !why, why ? `Cannot build — ${why}` : F.desc);
   }
-  document.getElementById('endTurnBtn').disabled = (G.side!=='A' || G.over);
+  document.getElementById('endTurnBtn').disabled = (!humanTurn() || G.over);
 }
 
 /* ═════════════════════════════ SETUP UI ═════════════════════════════ */
@@ -1517,12 +1541,12 @@ function facRow(sideKey){
   return html + `</div>`;
 }
 
-/* ── your host: fully editable ── */
-function playerPanel(){
-  const s = setup.A, spent = pointsOf(s.list), over = spent > setup.budget;
-  let html = `<header><h2>Your Host</h2>
+/* ── a player's host: fully editable ── */
+function playerPanel(side){
+  const s = setup[side], spent = pointsOf(s.list), over = spent > setup.budget;
+  let html = `<header><h2>${setup.pvp ? playerName(side) : 'Your Host'}</h2>
      <span class="budget ${over?'over':''}"><b>${spent}</b> / ${setup.budget} pts</span></header>`
-     + facRow('A') + `<div class="roster">`;
+     + facRow(side) + `<div class="roster">`;
   for (const t of rosterFor(s.fac)){
     const d = UNITS[t], n = s.list[t]||0, lim = d.unique ? 1 : 9;
     const afford = spent + d.pts <= setup.budget;
@@ -1530,12 +1554,12 @@ function playerPanel(){
       <div class="sig" style="color:${FACTIONS[s.fac].color}">${d.sig}</div>
       <div class="nm">${d.short||d.name}<em>${d.tags.join(' · ')}${d.range?' · range '+d.range:''} — ${d.solo?'single champion, grit '+d.grit:d.men+' men'}</em></div>
       <div class="pts">${d.pts}</div>
-      <button class="btn mini" data-side="A" data-unit="${t}" data-delta="-1" ${n<=0?'disabled':''}>−</button>
+      <button class="btn mini" data-side="${side}" data-unit="${t}" data-delta="-1" ${n<=0?'disabled':''}>−</button>
       <div class="cnt">${n}</div>
-      <button class="btn mini" data-side="A" data-unit="${t}" data-delta="1" ${(n>=lim||!afford)?'disabled':''}>+</button>
+      <button class="btn mini" data-side="${side}" data-unit="${t}" data-delta="1" ${(n>=lim||!afford)?'disabled':''}>+</button>
     </div>`;
   }
-  document.getElementById('armyA').innerHTML = html + `</div>`;
+  document.getElementById('army'+side).innerHTML = html + `</div>`;
 }
 
 /* ── the enemy: auto-mustered, read-only, rerollable ── */
@@ -1565,16 +1589,22 @@ function enemyPanel(){
 }
 
 function renderSetup(){
-  if (!countOf(setup.B.list)) randomArmy('B');    // the enemy always fields something
-  playerPanel();
-  enemyPanel();
-  const spent = pointsOf(setup.A.list), count = countOf(setup.A.list);
-  const bad = spent > setup.budget || count === 0;
-  document.getElementById('startBtn').disabled = bad;
-  document.getElementById('setupHint').textContent =
-    count === 0 ? 'Muster at least one regiment.'
-    : spent > setup.budget ? 'Your host is over the points budget.'
-    : `Ready — ${count} regiments against ${countOf(setup.B.list)}.`;
+  const pvp = setup.pvp;
+  if (!pvp && !countOf(setup.B.list)) randomArmy('B');    // an AI enemy always fields something
+  playerPanel('A');
+  if (pvp) playerPanel('B'); else enemyPanel();
+  document.getElementById('setupSub').textContent = pvp ? '1v1 Battle' : 'Custom Battle';
+
+  let problem = '';
+  for (const side of pvp ? ['A','B'] : ['A']){
+    const who = pvp ? playerName(side) : '';
+    if (!countOf(setup[side].list)) problem = pvp ? `${who} must muster at least one regiment.` : 'Muster at least one regiment.';
+    else if (pointsOf(setup[side].list) > setup.budget) problem = `${pvp ? who+"'s" : 'Your'} host is over the points budget.`;
+    if (problem) break;
+  }
+  document.getElementById('startBtn').disabled = !!problem;
+  document.getElementById('setupHint').textContent = problem
+    || `Ready — ${countOf(setup.A.list)} regiments against ${countOf(setup.B.list)}.`;
 }
 
 document.getElementById('setup').addEventListener('click', ev => {
@@ -1583,7 +1613,7 @@ document.getElementById('setup').addEventListener('click', ev => {
     const side = fac.dataset.side;
     setup[side].fac = fac.dataset.fac;
     setup[side].list = {};
-    if (side === 'B') randomArmy('B');            // remuster the enemy under the new banner
+    if (side === 'B' && !setup.pvp) randomArmy('B');            // remuster the enemy under the new banner
     renderSetup();
     return;
   }
@@ -1648,9 +1678,7 @@ function quitBattle(){
 }
 document.getElementById('quitBtn').onclick = quitBattle;
 document.getElementById('againBtn').onclick = afterBattle;
-document.getElementById('endTurnBtn').onclick = () => {
-  if (G.phase==='battle' && G.side==='A' && !G.over) endTurn();
-};
+document.getElementById('endTurnBtn').onclick = playerEndTurn;
 
 /* cfg: {aFac, bFac, aList, bList, onEnd, title} — aList/bList are unit arrays. */
 let battleCfg = null;
@@ -1658,8 +1686,10 @@ function startBattle(cfg){
   cfg = cfg || {
     aFac: setup.A.fac, bFac: setup.B.fac,
     aList: expandList(setup.A.list), bList: expandList(setup.B.list),
+    pvp: setup.pvp,
   };
   battleCfg = cfg;
+  G.pvp = !!cfg.pvp;
   G.aFac = cfg.aFac; G.bFac = cfg.bFac;
 
   buildMap();
@@ -1681,7 +1711,7 @@ function hideScreens(){
 }
 function toSetup(){
   G.phase = 'setup'; G.over = false; clearSel();
-  randomArmy('B');                                // a fresh enemy host every time
+  if (!setup.pvp) randomArmy('B');                // a fresh AI host every time
 
   document.getElementById('over').style.display = 'none';
   document.getElementById('game').style.display = 'none';
@@ -2555,7 +2585,8 @@ document.getElementById('menu').addEventListener('click', ev => {
   const card = ev.target.closest('[data-go]');
   if (!card) return;
   const go = card.dataset.go;
-  if (go === 'setup'){
+  if (go === 'setup' || go === 'pvp'){
+    setup.pvp = (go === 'pvp');
     hideScreens();
     document.getElementById('setup').style.display='flex';
     renderSetup();
